@@ -1,6 +1,6 @@
 import type { StructuralAnalysis, CallGraphEntry } from "../../types.js";
 import type { LanguageExtractor, TreeSitterNode } from "./types.js";
-import { findChild, findChildren } from "./base-extractor.js";
+import { findChild, findChildren, walkCallGraph } from "./base-extractor.js";
 
 /**
  * Extract parameter names from a PHP `formal_parameters` node.
@@ -189,52 +189,28 @@ export class PhpExtractor implements LanguageExtractor {
   }
 
   extractCallGraph(rootNode: TreeSitterNode): CallGraphEntry[] {
-    const entries: CallGraphEntry[] = [];
-    const functionStack: string[] = [];
-
-    const walkForCalls = (node: TreeSitterNode) => {
-      let pushedName = false;
-
-      // Track entering function/method definitions
-      if (node.type === "function_definition" || node.type === "method_declaration") {
-        const nameNode = findChild(node, "name");
-        if (nameNode) {
-          functionStack.push(nameNode.text);
-          pushedName = true;
-        }
-      }
-
-      // Extract call expressions
-      if (functionStack.length > 0) {
-        const caller = functionStack[functionStack.length - 1];
-
+    return walkCallGraph(rootNode, {
+      getFunctionName: (node) =>
+        node.type === "function_definition" ||
+        node.type === "method_declaration"
+          ? findChild(node, "name")?.text
+          : undefined,
+      getCallees: (node) => {
         if (node.type === "function_call_expression") {
           // Standalone function call: baz($x), strtoupper($x), error_log($msg)
           const nameNode = findChild(node, "name");
-          if (nameNode) {
-            entries.push({
-              caller,
-              callee: nameNode.text,
-              lineNumber: node.startPosition.row + 1,
-            });
-          }
-        } else if (node.type === "member_call_expression") {
+          return nameNode ? [nameNode.text] : [];
+        }
+        if (node.type === "member_call_expression") {
           // Instance method call: $this->fetchFromDb($id)
           const nameNode = findChild(node, "name");
-          if (nameNode) {
-            // Determine the receiver for more descriptive callee
-            const firstChild = node.child(0);
-            const receiver = firstChild ? firstChild.text : "";
-            const callee = receiver
-              ? receiver + "->" + nameNode.text
-              : nameNode.text;
-            entries.push({
-              caller,
-              callee,
-              lineNumber: node.startPosition.row + 1,
-            });
-          }
-        } else if (node.type === "scoped_call_expression") {
+          if (!nameNode) return [];
+          // Determine the receiver for more descriptive callee
+          const firstChild = node.child(0);
+          const receiver = firstChild ? firstChild.text : "";
+          return [receiver ? receiver + "->" + nameNode.text : nameNode.text];
+        }
+        if (node.type === "scoped_call_expression") {
           // Static method call: Bar::staticMethod()
           // Children: [name("Bar"), ::, name("staticMethod"), arguments]
           // Both scope and method are `name` nodes, so we pick child[0] for scope
@@ -242,28 +218,13 @@ export class PhpExtractor implements LanguageExtractor {
           const scopeNode = node.child(0);
           const methodNode = node.child(2);
           if (scopeNode && methodNode && methodNode.type === "name") {
-            entries.push({
-              caller,
-              callee: scopeNode.text + "::" + methodNode.text,
-              lineNumber: node.startPosition.row + 1,
-            });
+            return [scopeNode.text + "::" + methodNode.text];
           }
+          return [];
         }
-      }
-
-      for (let i = 0; i < node.childCount; i++) {
-        const child = node.child(i);
-        if (child) walkForCalls(child);
-      }
-
-      if (pushedName) {
-        functionStack.pop();
-      }
-    };
-
-    walkForCalls(rootNode);
-
-    return entries;
+        return [];
+      },
+    });
   }
 
   // ---- Private helpers ----

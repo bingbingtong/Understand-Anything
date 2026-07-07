@@ -1,6 +1,6 @@
 import type { StructuralAnalysis, CallGraphEntry } from "../../types.js";
 import type { LanguageExtractor, TreeSitterNode } from "./types.js";
-import { getStringValue } from "./base-extractor.js";
+import { getStringValue, walkCallGraph } from "./base-extractor.js";
 
 /**
  * Extract parameter names from a formal_parameters node.
@@ -130,67 +130,36 @@ export class TypeScriptExtractor implements LanguageExtractor {
   }
 
   extractCallGraph(rootNode: TreeSitterNode): CallGraphEntry[] {
-    const entries: CallGraphEntry[] = [];
-    const functionStack: string[] = [];
-
-    const walkForCalls = (node: TreeSitterNode) => {
-      const isFunctionLike =
-        node.type === "function_declaration" ||
-        node.type === "method_definition" ||
-        node.type === "arrow_function" ||
-        node.type === "function_expression";
-
-      let pushedName = false;
-      if (isFunctionLike) {
-        let name: string | undefined;
-        if (node.type === "function_declaration") {
-          name = (
-            node.childForFieldName("name") ??
-            node.children.find((c) => c.type === "identifier")
-          )?.text;
-        } else if (node.type === "method_definition") {
-          name = node.children.find(
-            (c) => c.type === "property_identifier",
-          )?.text;
-        } else if (
-          node.type === "arrow_function" ||
-          node.type === "function_expression"
-        ) {
-          const parent = node.parent;
-          if (parent && parent.type === "variable_declarator") {
-            name = parent.childForFieldName("name")?.text;
+    return walkCallGraph(rootNode, {
+      getFunctionName: (node) => {
+        switch (node.type) {
+          case "function_declaration":
+            return (
+              node.childForFieldName("name") ??
+              node.children.find((c) => c.type === "identifier")
+            )?.text;
+          case "method_definition":
+            return node.children.find(
+              (c) => c.type === "property_identifier",
+            )?.text;
+          case "arrow_function":
+          case "function_expression": {
+            const parent = node.parent;
+            if (parent && parent.type === "variable_declarator") {
+              return parent.childForFieldName("name")?.text;
+            }
+            return undefined;
           }
+          default:
+            return undefined;
         }
-        if (name) {
-          functionStack.push(name);
-          pushedName = true;
-        }
-      }
-
-      if (node.type === "call_expression") {
+      },
+      getCallees: (node) => {
+        if (node.type !== "call_expression") return [];
         const callee = node.childForFieldName("function");
-        if (callee && functionStack.length > 0) {
-          entries.push({
-            caller: functionStack[functionStack.length - 1],
-            callee: callee.text,
-            lineNumber: node.startPosition.row + 1,
-          });
-        }
-      }
-
-      for (let i = 0; i < node.childCount; i++) {
-        const child = node.child(i);
-        if (child) walkForCalls(child);
-      }
-
-      if (pushedName) {
-        functionStack.pop();
-      }
-    };
-
-    walkForCalls(rootNode);
-
-    return entries;
+        return callee ? [callee.text] : [];
+      },
+    });
   }
 
   // ---- Private extraction helpers ----
