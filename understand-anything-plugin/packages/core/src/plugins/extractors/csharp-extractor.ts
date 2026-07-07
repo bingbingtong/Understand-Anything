@@ -1,6 +1,6 @@
 import type { StructuralAnalysis, CallGraphEntry } from "../../types.js";
 import type { LanguageExtractor, TreeSitterNode } from "./types.js";
-import { findChild, findChildren } from "./base-extractor.js";
+import { findChild, findChildren, walkCallGraph } from "./base-extractor.js";
 
 /**
  * Extract parameter names from a C# `parameter_list` node.
@@ -138,66 +138,28 @@ export class CSharpExtractor implements LanguageExtractor {
   }
 
   extractCallGraph(rootNode: TreeSitterNode): CallGraphEntry[] {
-    const entries: CallGraphEntry[] = [];
-    const functionStack: string[] = [];
-
-    const walkForCalls = (node: TreeSitterNode) => {
-      let pushedName = false;
-
-      // Track entering method/constructor declarations
-      if (
+    return walkCallGraph(rootNode, {
+      getFunctionName: (node) =>
         node.type === "method_declaration" ||
         node.type === "constructor_declaration"
-      ) {
-        const nameNode = node.childForFieldName("name");
-        if (nameNode) {
-          functionStack.push(nameNode.text);
-          pushedName = true;
-        }
-      }
-
-      // Extract method invocations: e.g. FetchFromDb(limit), Console.WriteLine(msg)
-      if (node.type === "invocation_expression") {
-        if (functionStack.length > 0) {
+          ? node.childForFieldName("name")?.text
+          : undefined,
+      getCallees: (node) => {
+        // Method invocations: e.g. FetchFromDb(limit), Console.WriteLine(msg)
+        if (node.type === "invocation_expression") {
           const callee = extractInvocationName(node);
-          if (callee) {
-            entries.push({
-              caller: functionStack[functionStack.length - 1],
-              callee,
-              lineNumber: node.startPosition.row + 1,
-            });
-          }
+          return callee ? [callee] : [];
         }
-      }
-
-      // Extract object creation: e.g. new Foo()
-      if (node.type === "object_creation_expression") {
-        if (functionStack.length > 0) {
+        // Object creation: e.g. new Foo()
+        if (node.type === "object_creation_expression") {
           // The type is the child after `new` — can be identifier or generic_name
-          const typeNode = findChild(node, "identifier") ?? findChild(node, "generic_name");
-          if (typeNode) {
-            entries.push({
-              caller: functionStack[functionStack.length - 1],
-              callee: `new ${typeNode.text}`,
-              lineNumber: node.startPosition.row + 1,
-            });
-          }
+          const typeNode =
+            findChild(node, "identifier") ?? findChild(node, "generic_name");
+          return typeNode ? [`new ${typeNode.text}`] : [];
         }
-      }
-
-      for (let i = 0; i < node.childCount; i++) {
-        const child = node.child(i);
-        if (child) walkForCalls(child);
-      }
-
-      if (pushedName) {
-        functionStack.pop();
-      }
-    };
-
-    walkForCalls(rootNode);
-
-    return entries;
+        return [];
+      },
+    });
   }
 
   // ---- Private helpers ----

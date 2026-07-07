@@ -1,6 +1,6 @@
 import type { StructuralAnalysis, CallGraphEntry } from "../../types.js";
 import type { LanguageExtractor, TreeSitterNode } from "./types.js";
-import { findChild, findChildren } from "./base-extractor.js";
+import { findChild, findChildren, walkCallGraph } from "./base-extractor.js";
 
 /**
  * Set of method names that Ruby uses for imports.
@@ -164,77 +164,45 @@ export class RubyExtractor implements LanguageExtractor {
   }
 
   extractCallGraph(rootNode: TreeSitterNode): CallGraphEntry[] {
-    const entries: CallGraphEntry[] = [];
-    const functionStack: string[] = [];
-
-    const walkForCalls = (node: TreeSitterNode) => {
-      let pushedName = false;
-
-      // Track entering method definitions
-      if (node.type === "method") {
-        const nameNode = node.childForFieldName("name");
-        if (nameNode) {
-          functionStack.push(nameNode.text);
-          pushedName = true;
+    return walkCallGraph(rootNode, {
+      getFunctionName: (node) => {
+        if (node.type === "method") {
+          return node.childForFieldName("name")?.text;
         }
-      } else if (node.type === "singleton_method") {
-        const nameNode = node.childForFieldName("name");
-        if (nameNode) {
-          functionStack.push("self." + nameNode.text);
-          pushedName = true;
+        if (node.type === "singleton_method") {
+          const nameNode = node.childForFieldName("name");
+          return nameNode ? "self." + nameNode.text : undefined;
         }
-      }
-
-      // Extract call expressions (but not imports or attr_* macros)
-      if (node.type === "call") {
-        const methodNode = node.childForFieldName("method");
-        if (methodNode && functionStack.length > 0) {
+        return undefined;
+      },
+      getCallees: (node) => {
+        // Explicit call expressions (but not imports or attr_* macros)
+        if (node.type === "call") {
+          const methodNode = node.childForFieldName("method");
+          if (!methodNode) return [];
           const methodName = methodNode.text;
-
-          // Skip require/require_relative (imports) and attr_* macros
-          if (!IMPORT_METHODS.has(methodName) && !ATTR_METHODS.has(methodName)) {
-            const receiverNode = node.childForFieldName("receiver");
-            const callee = receiverNode
-              ? receiverNode.text + "." + methodName
-              : methodName;
-
-            entries.push({
-              caller: functionStack[functionStack.length - 1],
-              callee,
-              lineNumber: node.startPosition.row + 1,
-            });
+          if (IMPORT_METHODS.has(methodName) || ATTR_METHODS.has(methodName)) {
+            return [];
           }
+          const receiverNode = node.childForFieldName("receiver");
+          return [
+            receiverNode ? receiverNode.text + "." + methodName : methodName,
+          ];
         }
-      }
 
-      // Ruby bare method calls without arguments (e.g., `setup`) are parsed as
-      // `identifier` nodes inside `body_statement`, not as `call` nodes.
-      // Treat them as calls when inside a function context.
-      if (
-        node.type === "identifier" &&
-        node.parent?.type === "body_statement" &&
-        functionStack.length > 0
-      ) {
-        entries.push({
-          caller: functionStack[functionStack.length - 1],
-          callee: node.text,
-          lineNumber: node.startPosition.row + 1,
-        });
-      }
+        // Ruby bare method calls without arguments (e.g., `setup`) are parsed
+        // as `identifier` nodes inside `body_statement`, not as `call` nodes.
+        // Treat them as calls when inside a function context.
+        if (
+          node.type === "identifier" &&
+          node.parent?.type === "body_statement"
+        ) {
+          return [node.text];
+        }
 
-      for (let i = 0; i < node.childCount; i++) {
-        const child = node.child(i);
-        if (child) walkForCalls(child);
-      }
-
-      if (pushedName) {
-        functionStack.pop();
-      }
-    };
-
-    walkForCalls(rootNode);
-
-    return entries;
+        return [];
+      },
+    });
   }
 
   // ---- Private helpers ----
