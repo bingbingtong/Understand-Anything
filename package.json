@@ -16,6 +16,12 @@
     "vitest": "^3.1.0"
   },
   "pnpm": {
+    "overrides": {
+      "picomatch@2": "2.3.2",
+      "smol-toml@1": "1.7.0",
+      "js-yaml@4": "4.3.0",
+      "postcss@8": "8.5.16"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "sharp",
