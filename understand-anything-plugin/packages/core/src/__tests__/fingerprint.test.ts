@@ -5,6 +5,7 @@ import {
   extractFileFingerprint,
   compareFingerprints,
   analyzeChanges,
+  buildFingerprintStore,
   type FileFingerprint,
   type FingerprintStore,
 } from "../fingerprint.js";
@@ -423,5 +424,148 @@ describe("analyzeChanges", () => {
 
     expect(result.deletedFiles).toHaveLength(0);
     expect(result.fileChanges).toHaveLength(0);
+  });
+
+  it("classifies cosmetic-only changes", () => {
+    mockedExistsSync.mockReturnValue(true);
+    // Content changed but structure is identical to the stored fingerprint
+    mockedReadFileSync.mockReturnValue("// cosmetic comment\nfunction main() {}\n");
+    // The mock must produce a fingerprint matching the stored one structurally:
+    // same function name, same params, same exports, same line count range
+    mockRegistry.analyzeFile.mockReturnValue({
+      functions: [{ name: "main", lineRange: [1, 20], params: [] }],
+      classes: [],
+      imports: [],
+      exports: [{ name: "main", lineNumber: 1 }],
+    });
+
+    const result = analyzeChanges("/project", ["src/index.ts"], existingStore, mockRegistry);
+
+    expect(result.cosmeticOnlyFiles).toContain("src/index.ts");
+    expect(result.fileChanges[0].changeLevel).toBe("COSMETIC");
+  });
+
+  it("classifies structural changes in existing files", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("function main() {}\nfunction newFn() {}\n");
+    mockRegistry.analyzeFile.mockReturnValue({
+      functions: [
+        { name: "main", lineRange: [1, 1], params: [] },
+        { name: "newFn", lineRange: [2, 2], params: [] },
+      ],
+      classes: [],
+      imports: [],
+      exports: [{ name: "main", lineNumber: 1 }, { name: "newFn", lineNumber: 2 }],
+    });
+
+    const result = analyzeChanges("/project", ["src/index.ts"], existingStore, mockRegistry);
+
+    expect(result.structurallyChangedFiles).toContain("src/index.ts");
+  });
+
+  it("handles files without tree-sitter support in analyzeChanges", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("some config content");
+    mockRegistry.analyzeFile.mockReturnValue(null);
+
+    const result = analyzeChanges("/project", ["src/utils.ts"], existingStore, mockRegistry);
+
+    // No structural analysis ⇒ conservative STRUCTURAL
+    expect(result.fileChanges[0].changeLevel).toBe("STRUCTURAL");
+  });
+});
+
+describe("buildFingerprintStore", () => {
+  const mockRegistry = {
+    analyzeFile: vi.fn(),
+  } as any;
+
+  it("builds a store with analyzed files", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("function main() {}\n");
+    mockRegistry.analyzeFile.mockReturnValue({
+      functions: [{ name: "main", lineRange: [1, 1], params: [] }],
+      classes: [],
+      imports: [],
+      exports: [{ name: "main", lineNumber: 1 }],
+    });
+
+    const store = buildFingerprintStore(
+      "/project",
+      ["src/index.ts"],
+      mockRegistry,
+      "commit123",
+    );
+
+    expect(store.version).toBe("1.0.0");
+    expect(store.gitCommitHash).toBe("commit123");
+    expect(store.files["src/index.ts"]).toBeDefined();
+    expect(store.files["src/index.ts"].hasStructuralAnalysis).toBe(true);
+    expect(store.files["src/index.ts"].functions).toHaveLength(1);
+  });
+
+  it("creates content-hash-only fingerprint for files without tree-sitter support", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("key: value\n");
+    mockRegistry.analyzeFile.mockReturnValue(null);
+
+    const store = buildFingerprintStore(
+      "/project",
+      ["config.yaml"],
+      mockRegistry,
+      "commit456",
+    );
+
+    const fp = store.files["config.yaml"];
+    expect(fp).toBeDefined();
+    expect(fp.hasStructuralAnalysis).toBe(false);
+    expect(fp.functions).toEqual([]);
+    expect(fp.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(fp.totalLines).toBe(2);
+  });
+
+  it("skips files that do not exist on disk", () => {
+    mockedExistsSync.mockReturnValue(false);
+
+    const store = buildFingerprintStore(
+      "/project",
+      ["src/missing.ts"],
+      mockRegistry,
+      "commit789",
+    );
+
+    expect(Object.keys(store.files)).toHaveLength(0);
+  });
+
+  it("handles a mix of analyzable and non-analyzable files", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("content\n");
+    mockRegistry.analyzeFile
+      .mockReturnValueOnce({
+        functions: [],
+        classes: [],
+        imports: [],
+        exports: [],
+      })
+      .mockReturnValueOnce(null);
+
+    const store = buildFingerprintStore(
+      "/project",
+      ["src/a.ts", "config.yml"],
+      mockRegistry,
+      "commit000",
+    );
+
+    expect(store.files["src/a.ts"].hasStructuralAnalysis).toBe(true);
+    expect(store.files["config.yml"].hasStructuralAnalysis).toBe(false);
+  });
+
+  it("sets generatedAt to a valid ISO date", () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue("x");
+    mockRegistry.analyzeFile.mockReturnValue(null);
+
+    const store = buildFingerprintStore("/project", ["f.txt"], mockRegistry, "h");
+    expect(new Date(store.generatedAt).toISOString()).toBe(store.generatedAt);
   });
 });
