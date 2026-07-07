@@ -23,7 +23,13 @@ export function getChangedFiles(
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-  } catch {
+  } catch (err) {
+    // A git failure (bad revision, not a repo, git missing) is indistinguishable
+    // from "no changes" to callers, which can mask a stale graph. Warn so the
+    // failure is visible instead of being silently treated as up-to-date.
+    console.warn(
+      `[understand-anything] git diff failed for ${lastCommitHash}..HEAD in ${projectDir}; treating as no changes: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return [];
   }
 }

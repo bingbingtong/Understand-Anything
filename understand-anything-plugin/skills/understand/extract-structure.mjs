@@ -84,6 +84,9 @@ async function main() {
       content = readFileSync(absolutePath, 'utf-8');
     } catch (err) {
       filesSkipped.push(file.path);
+      process.stderr.write(
+        `extract-structure.mjs: skipping ${file.path} (could not read): ${err instanceof Error ? err.message : String(err)}\n`,
+      );
       continue;
     }
 
@@ -98,8 +101,12 @@ async function main() {
     let analysis = null;
     try {
       analysis = registry.analyzeFile(file.path, content);
-    } catch {
-      // If analysis throws, treat as degraded — still include basic metrics
+    } catch (err) {
+      // If analysis throws, treat as degraded — still include basic metrics.
+      // Surface the reason so degraded output is diagnosable rather than silent.
+      process.stderr.write(
+        `extract-structure.mjs: structural analysis failed for ${file.path} (degraded to basic metrics): ${err instanceof Error ? err.message : String(err)}\n`,
+      );
     }
 
     // Call graph extraction (code files only)
@@ -114,8 +121,12 @@ async function main() {
             lineNumber: entry.lineNumber,
           }));
         }
-      } catch {
-        // Call graph extraction failed — non-fatal
+      } catch (err) {
+        // Call graph extraction failed — non-fatal, but log so the missing
+        // edges are diagnosable rather than silently dropped.
+        process.stderr.write(
+          `extract-structure.mjs: call graph extraction failed for ${file.path} (skipping call graph): ${err instanceof Error ? err.message : String(err)}\n`,
+        );
       }
     }
 
