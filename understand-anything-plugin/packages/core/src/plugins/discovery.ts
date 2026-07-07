@@ -55,7 +55,11 @@ export function parsePluginConfig(jsonString: string): PluginConfig {
       }));
 
     return { plugins };
-  } catch {
+  } catch (err) {
+    // Malformed JSON silently reverting to defaults hides a broken config file.
+    console.warn(
+      `[understand-anything] Failed to parse plugin config, using defaults: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return { ...DEFAULT_PLUGIN_CONFIG };
   }
 }

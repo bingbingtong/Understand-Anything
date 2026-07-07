@@ -125,7 +125,12 @@ export function loadFingerprints(projectRoot: string): FingerprintStore | null {
   if (!existsSync(filePath)) return null;
   try {
     return JSON.parse(readFileSync(filePath, "utf-8")) as FingerprintStore;
-  } catch {
+  } catch (err) {
+    // Corrupt/unreadable fingerprints force a full re-analysis. Warn so the
+    // cause is visible rather than silently discarding incremental state.
+    console.warn(
+      `[understand-anything] Ignoring unreadable fingerprints at ${filePath} (full re-analysis will run): ${err instanceof Error ? err.message : String(err)}`,
+    );
     return null;
   }
 }
@@ -142,7 +147,12 @@ export function loadConfig(projectRoot: string): ProjectConfig {
   if (!existsSync(filePath)) return { ...DEFAULT_CONFIG };
   try {
     return JSON.parse(readFileSync(filePath, "utf-8")) as ProjectConfig;
-  } catch {
+  } catch (err) {
+    // Falling back to defaults silently would drop user settings (e.g.
+    // autoUpdate, outputLanguage). Warn so a corrupt config is noticed.
+    console.warn(
+      `[understand-anything] Ignoring unreadable config at ${filePath} (using defaults): ${err instanceof Error ? err.message : String(err)}`,
+    );
     return { ...DEFAULT_CONFIG };
   }
 }
